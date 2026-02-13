@@ -229,12 +229,14 @@ class ComfyUISettingsDialog(QtWidgets.QDialog):
                 background-color: transparent;
                 font-size: 13px;
                 border: none;
+                padding-top: 4px;
             }}
             
             QLabel#header {{
                 font-size: 18px;
                 color: {LP_TEXT_DIM};
                 font-weight: 300;
+                padding-top: 0px;
             }}
             
             QLabel#section {{
@@ -249,6 +251,7 @@ class ComfyUISettingsDialog(QtWidgets.QDialog):
                 border: none;
                 padding: 8px 12px;
                 selection-background-color: {LP_HIGHLIGHT};
+                outline: none;
             }}
             
             QLineEdit:hover {{
@@ -257,6 +260,8 @@ class ComfyUISettingsDialog(QtWidgets.QDialog):
             
             QLineEdit:focus {{
                 background-color: {LP_WIDGET_HOVER};
+                outline: none;
+                border: none;
             }}
             
             QSpinBox {{
@@ -310,6 +315,7 @@ class ComfyUISettingsDialog(QtWidgets.QDialog):
                 padding: 10px 24px;
                 font-weight: 500;
                 font-size: 13px;
+                outline: none;
             }}
             
             QPushButton:hover {{
@@ -318,6 +324,12 @@ class ComfyUISettingsDialog(QtWidgets.QDialog):
             
             QPushButton:pressed {{
                 background-color: {LP_DARKER_BG};
+                outline: none;
+            }}
+            
+            QPushButton:focus {{
+                outline: none;
+                border: none;
             }}
             
             QPushButton#primary {{
@@ -446,7 +458,9 @@ class ComfyUISettingsDialog(QtWidgets.QDialog):
         
         conn_form = QtWidgets.QFormLayout()
         conn_form.setSpacing(12)
-        conn_form.setLabelAlignment(QtCore.Qt.AlignRight)
+        conn_form.setLabelAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+        conn_form.setFormAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
+        conn_form.setFormAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
         
         self.url_input = QtWidgets.QLineEdit(self.config['comfy_url'])
         self.url_input.setPlaceholderText("http://127.0.0.1")
@@ -479,7 +493,9 @@ class ComfyUISettingsDialog(QtWidgets.QDialog):
         
         paths_form = QtWidgets.QFormLayout()
         paths_form.setSpacing(12)
-        paths_form.setLabelAlignment(QtCore.Qt.AlignRight)
+        paths_form.setLabelAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+        paths_form.setFormAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
+        paths_form.setFormAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
         
         input_layout = QtWidgets.QHBoxLayout()
         self.input_dir = QtWidgets.QLineEdit(self.config['comfy_input_dir'])
@@ -528,7 +544,9 @@ class ComfyUISettingsDialog(QtWidgets.QDialog):
         
         connection_form = QtWidgets.QFormLayout()
         connection_form.setSpacing(12)
-        connection_form.setLabelAlignment(QtCore.Qt.AlignRight)
+        connection_form.setLabelAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+        connection_form.setFormAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
+        connection_form.setFormAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
         
         self.connection_mode = QtWidgets.QComboBox()
         self.connection_mode.addItem("Local", "local")
@@ -574,7 +592,9 @@ class ComfyUISettingsDialog(QtWidgets.QDialog):
         
         export_form = QtWidgets.QFormLayout()
         export_form.setSpacing(12)
-        export_form.setLabelAlignment(QtCore.Qt.AlignRight)
+        export_form.setLabelAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+        export_form.setFormAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
+        export_form.setFormAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
         
         self.format_combo = QtWidgets.QComboBox()
         self.format_combo.addItems(["png", "exr", "jpeg", "tiff"])
@@ -607,7 +627,9 @@ class ComfyUISettingsDialog(QtWidgets.QDialog):
         
         behavior_form = QtWidgets.QFormLayout()
         behavior_form.setSpacing(12)
-        behavior_form.setLabelAlignment(QtCore.Qt.AlignRight)
+        behavior_form.setLabelAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+        behavior_form.setFormAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
+        behavior_form.setFormAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
         
         self.timeout_spin = QtWidgets.QSpinBox()
         self.timeout_spin.setRange(30, 3600)
@@ -967,15 +989,28 @@ class WorkflowManagerDialog(QtWidgets.QDialog):
                 gridline-color: {LP_BORDER};
                 selection-background-color: {LP_TABLE_ROW_HOVER};
                 selection-color: {LP_TEXT};
+                outline: none;
             }}
             
             QTableWidget::item {{
                 padding: 8px;
                 border-bottom: 1px solid {LP_BORDER};
+                outline: none;
             }}
             
             QTableWidget::item:hover {{
                 background-color: {LP_TABLE_ROW_HOVER};
+            }}
+            
+            QTableWidget::item:selected {{
+                background-color: {LP_TABLE_ROW_HOVER};
+                outline: none;
+                border: none;
+            }}
+            
+            QTableWidget::item:focus {{
+                outline: none;
+                border-bottom: 1px solid {LP_BORDER};
             }}
             
             QHeaderView::section {{
@@ -998,10 +1033,18 @@ class WorkflowManagerDialog(QtWidgets.QDialog):
                 color: {LP_TEXT};
                 border: none;
                 padding: 8px 12px;
+                margin-left: 8px;
+                outline: none;
             }}
             
             QLineEdit:hover {{
                 background-color: {LP_WIDGET_HOVER};
+            }}
+            
+            QLineEdit:focus {{
+                background-color: {LP_WIDGET_HOVER};
+                outline: none;
+                border: none;
             }}
             
             QTextEdit {{
@@ -1017,10 +1060,21 @@ class WorkflowManagerDialog(QtWidgets.QDialog):
                 border: none;
                 padding: 10px 24px;
                 font-size: 13px;
+                outline: none;
             }}
             
             QPushButton:hover {{
                 background-color: {LP_WIDGET_HOVER};
+            }}
+            
+            QPushButton:pressed {{
+                background-color: {LP_DARKER_BG};
+                outline: none;
+            }}
+            
+            QPushButton:focus {{
+                outline: none;
+                border: none;
             }}
             
             QPushButton#primary {{

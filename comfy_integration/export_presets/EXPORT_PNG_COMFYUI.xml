@@ -28,7 +28,7 @@
         </resize>
     </video>
     <n>
-        <framePadding>6</framePadding>
+        <framePadding>4</framePadding>
         <startFrame>1</startFrame>
         <frameIndex>0</frameIndex>
     </n>

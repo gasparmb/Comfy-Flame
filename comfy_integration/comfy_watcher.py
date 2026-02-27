@@ -122,13 +122,17 @@ def _build_import_pattern(folder_path, files):
 
 def _do_import_in_idle(notification, output_dir):
     """Import function executed via flame.schedule_idle_event.
-    
+
     This runs in Flame's idle loop — the safe moment for Flame API calls.
     Same mechanism used by Flame's own watch_folder.py example.
-    
+
     Supports both local and remote/pipeline imports:
     - Local: reads files from output_dir/output_folder
     - Pipeline: reads files from notification['pipeline_folder'] (network path)
+
+    Import destination is read from config at call time:
+    - "batch"   → Batch Schematic reel "ComfyUI Results" (default)
+    - "library" → Library "ComfyUI" / date folder (V2.0 behavior)
     """
     if not flame:
         log("[Watcher] Flame not available for import")
@@ -137,7 +141,7 @@ def _do_import_in_idle(notification, output_dir):
     output_folder = notification.get('output_folder', '')
     clip_name = notification.get('clip_name', output_folder)
     pipeline_folder = notification.get('pipeline_folder', '')
-    
+
     # Determine source path: pipeline (network) or local
     if pipeline_folder and os.path.exists(pipeline_folder):
         folder_path = pipeline_folder
@@ -157,56 +161,91 @@ def _do_import_in_idle(notification, output_dir):
 
     log(f"[Watcher] Importing in idle: {clip_name}")
 
+    # Read config to determine import destination (read fresh — reflects latest settings)
+    cfg = _load_config()
+    import_destination = cfg.get('import_destination', 'batch')
+
     try:
-        # ==============================
-        # Import into Batch Schematic Reel
-        # ==============================
-        if not (hasattr(flame, 'batch') and flame.batch):
-            log("[Watcher] No batch open — import skipped")
-            return
+        if import_destination == 'library':
+            # ==============================
+            # Import into Library (V2.0 behavior)
+            # Works regardless of whether a Batch is open
+            # ==============================
+            workspace = flame.project.current_project.current_workspace
 
-        reel_name = "ComfyUI Results"
+            comfyui_lib = None
+            for lib in (workspace.libraries or []):
+                if str(lib.name) == "ComfyUI":
+                    comfyui_lib = lib
+                    break
 
-        # Get or create reel
-        target_reel = None
-        for reel in flame.batch.reels:
-            if str(reel.name) == reel_name:
-                target_reel = reel
-                break
+            if not comfyui_lib:
+                comfyui_lib = workspace.create_library("ComfyUI")
+                log("[Watcher] Library 'ComfyUI' created")
 
-        if not target_reel:
-            target_reel = flame.batch.create_reel(reel_name)
-            log(f"[Watcher] Created reel: {reel_name}")
+            today = datetime.now().strftime("%Y-%m-%d")
+            date_folder = None
+            for folder in comfyui_lib.folders:
+                if str(folder.name) == today:
+                    date_folder = folder
+                    break
 
-        # Build import pattern
-        files = sorted([
-            f for f in os.listdir(folder_path)
-            if os.path.isfile(os.path.join(folder_path, f))
-        ])
+            if not date_folder:
+                date_folder = comfyui_lib.create_folder(today)
 
-        import_path = _build_import_pattern(folder_path, files)
-        if not import_path:
-            log("[Watcher] ERROR: No files in result folder")
-            return
+            flame.import_clips(folder_path, date_folder)
+            log(f"[Watcher] Imported to Library > ComfyUI > {today}: {clip_name}")
 
-        log(f"[Watcher] Importing: {import_path}")
-
-        batch_clip = flame.batch.import_clip(import_path, reel_name)
-
-        if batch_clip:
-            try:
-                if hasattr(batch_clip, 'name'):
-                    if hasattr(batch_clip.name, 'set_value'):
-                        batch_clip.name.set_value(new_name)
-                    else:
-                        batch_clip.name = new_name
-            except:
-                pass
-            log(f"[Watcher] Imported to Batch Reel: {new_name}")
         else:
-            log("[Watcher] Import returned empty — check console")
+            # ==============================
+            # Import into Batch Schematic Reel (default)
+            # ==============================
+            if not (hasattr(flame, 'batch') and flame.batch):
+                log("[Watcher] ComfyUI results ready — open a Batch to auto-import (retrying...)")
+                return  # early return: notification kept, watcher retries next tick
 
-        # Notify user
+            reel_name = "ComfyUI Results"
+
+            # Get or create reel
+            target_reel = None
+            for reel in flame.batch.reels:
+                if str(reel.name) == reel_name:
+                    target_reel = reel
+                    break
+
+            if not target_reel:
+                target_reel = flame.batch.create_reel(reel_name)
+                log(f"[Watcher] Created reel: {reel_name}")
+
+            # Build import pattern
+            files = sorted([
+                f for f in os.listdir(folder_path)
+                if os.path.isfile(os.path.join(folder_path, f))
+            ])
+
+            import_path = _build_import_pattern(folder_path, files)
+            if not import_path:
+                log("[Watcher] ERROR: No files in result folder")
+                return
+
+            log(f"[Watcher] Importing: {import_path}")
+
+            batch_clip = flame.batch.import_clip(import_path, reel_name)
+
+            if batch_clip:
+                try:
+                    if hasattr(batch_clip, 'name'):
+                        if hasattr(batch_clip.name, 'set_value'):
+                            batch_clip.name.set_value(new_name)
+                        else:
+                            batch_clip.name = new_name
+                except:
+                    pass
+                log(f"[Watcher] Imported to Batch Reel: {new_name}")
+            else:
+                log("[Watcher] Import returned empty — check console")
+
+        # Notify user (shared — only reached if import succeeded)
         try:
             flame.messages.show_in_console(
                 f"ComfyUI result imported: {new_name}",
@@ -215,10 +254,8 @@ def _do_import_in_idle(notification, output_dir):
         except:
             pass
 
-        # Clean notification files
-        for notif_path in [
-            os.path.join(output_dir, 'notification.json'),
-        ]:
+        # Clean notification files (shared — only reached if import succeeded)
+        for notif_path in [os.path.join(output_dir, 'notification.json')]:
             try:
                 if os.path.exists(notif_path):
                     os.remove(notif_path)

@@ -71,6 +71,7 @@ DEFAULT_CONFIG = {
     "colorspace": "default",
     "timeout": 300,
     "auto_import": True,
+    "import_destination": "batch",  # "batch" or "library"
     "open_browser_manual": True,
     "show_notifications": True,
     "favorite_workflows": [],  # List of favorite workflow names
@@ -1003,7 +1004,16 @@ class ComfyUISettingsDialog(QtWidgets.QDialog):
         self.auto_import_check = QtWidgets.QCheckBox("Auto-import results into Flame")
         self.auto_import_check.setChecked(self.config['auto_import'])
         behavior_form.addRow("", self.auto_import_check)
-        
+
+        self.import_dest_combo = QtWidgets.QComboBox()
+        self.import_dest_combo.addItems([
+            'Batch Schematic  (reel "ComfyUI Results")',
+            'Library  ("ComfyUI" / date folder)',
+        ])
+        idx = 0 if self.config.get('import_destination', 'batch') == 'batch' else 1
+        self.import_dest_combo.setCurrentIndex(idx)
+        behavior_form.addRow("Import to:", self.import_dest_combo)
+
         self.open_browser_check = QtWidgets.QCheckBox("Open browser in manual mode")
         self.open_browser_check.setChecked(self.config['open_browser_manual'])
         behavior_form.addRow("", self.open_browser_check)
@@ -1123,6 +1133,9 @@ class ComfyUISettingsDialog(QtWidgets.QDialog):
         
         self.timeout_spin.setValue(self.config['timeout'])
         self.auto_import_check.setChecked(self.config['auto_import'])
+        self.import_dest_combo.setCurrentIndex(
+            0 if self.config.get('import_destination', 'batch') == 'batch' else 1
+        )
         self.open_browser_check.setChecked(self.config['open_browser_manual'])
         self.notifications_check.setChecked(self.config['show_notifications'])
         
@@ -1263,6 +1276,7 @@ class ComfyUISettingsDialog(QtWidgets.QDialog):
         self.config['preset_path'] = self.preset_path.text() if self.export_format.currentText() == "Custom preset..." else get_preset_path_for_format(self.export_format.currentText())
         self.config['timeout'] = self.timeout_spin.value()
         self.config['auto_import'] = self.auto_import_check.isChecked()
+        self.config['import_destination'] = 'batch' if self.import_dest_combo.currentIndex() == 0 else 'library'
         self.config['open_browser_manual'] = self.open_browser_check.isChecked()
         self.config['show_notifications'] = self.notifications_check.isChecked()
         self.config['connection_mode'] = self.connection_mode.currentData()

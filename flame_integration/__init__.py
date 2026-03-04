@@ -5,6 +5,10 @@ Complete bidirectional integration between Autodesk Flame and ComfyUI
 """
 
 import os
+
+# Doit être défini AVANT tout import de cv2 (même indirect via ComfyUI)
+os.environ["OPENCV_IO_ENABLE_OPENEXR"] = "1"
+
 import json
 import glob
 import shutil
@@ -19,17 +23,64 @@ from aiohttp import web
 
 WEB_DIRECTORY = "./web"
 
-# Configuration
-COMFY_BASE = Path(__file__).parent.parent.parent
-FLAME_EXPORT_DIR = str(COMFY_BASE / "input" / "Flame_outputs")
-FLAME_RETURN_DIR = str(COMFY_BASE / "output" / "flame_returns")
-FLAME_NOTIFICATION_FILE = str(COMFY_BASE / "output" / "flame_returns" / "notification.json")
+# Valeurs par défaut — racine ComfyUI (fallback si aucune config trouvée)
+_COMFY_BASE_DEFAULT = Path(__file__).parent.parent.parent
+_EXPORT_DIR_DEFAULT = str(_COMFY_BASE_DEFAULT / "input" / "Flame_outputs")
+_RETURN_DIR_DEFAULT = str(_COMFY_BASE_DEFAULT / "output" / "flame_returns")
 
-os.makedirs(FLAME_RETURN_DIR, exist_ok=True)
 
+def _get_flame_paths():
+    """Chaîne de priorité pour les chemins d'échange Flame ↔ ComfyUI.
+
+    1. ~/.comfy_flame_paths.json  — config propre à la machine ComfyUI
+                                    (setup distant ou chemins personnalisés)
+    2. ~/.flame_comfy_config.json — config Flame, utilisée quand Flame et
+                                    ComfyUI sont sur la même machine
+    3. Valeurs par défaut          — comportement original, aucune régression
+
+    Format de ~/.comfy_flame_paths.json :
+    {
+        "export_dir": "/chemin/vers/input/Flame_outputs",
+        "return_dir": "/chemin/vers/output/flame_returns"
+    }
+    """
+    home = os.path.expanduser("~")
+
+    # Niveau 1 : config propre à la machine ComfyUI
+    comfy_cfg = os.path.join(home, ".comfy_flame_paths.json")
+    if os.path.exists(comfy_cfg):
+        try:
+            with open(comfy_cfg, 'r') as f:
+                cfg = json.load(f)
+            export_dir = cfg.get('export_dir', _EXPORT_DIR_DEFAULT)
+            return_dir = cfg.get('return_dir', _RETURN_DIR_DEFAULT)
+            os.makedirs(return_dir, exist_ok=True)
+            return export_dir, return_dir
+        except Exception:
+            pass
+
+    # Niveau 2 : config Flame (même machine)
+    flame_cfg = os.path.join(home, ".flame_comfy_config.json")
+    if os.path.exists(flame_cfg):
+        try:
+            with open(flame_cfg, 'r') as f:
+                cfg = json.load(f)
+            export_dir = cfg.get('comfy_input_dir', _EXPORT_DIR_DEFAULT)
+            return_dir = cfg.get('comfy_output_dir', _RETURN_DIR_DEFAULT)
+            os.makedirs(return_dir, exist_ok=True)
+            return export_dir, return_dir
+        except Exception:
+            pass
+
+    # Niveau 3 : fallback
+    os.makedirs(_RETURN_DIR_DEFAULT, exist_ok=True)
+    return _EXPORT_DIR_DEFAULT, _RETURN_DIR_DEFAULT
+
+
+_init_export_dir, _init_return_dir = _get_flame_paths()
 print(f"[Flame Integration] Initialized:")
-print(f"  Export Dir: {FLAME_EXPORT_DIR}")
-print(f"  Return Dir: {FLAME_RETURN_DIR}")
+print(f"  Export Dir: {_init_export_dir}")
+print(f"  Return Dir: {_init_return_dir}")
 
 
 SELECTION_INDEX_OPTIONS = ["Last", "Last-1", "Last-2", "Last-3", "Last-4",
@@ -46,20 +97,23 @@ def parse_selection_index(s):
         return 0
 
 
-def get_flame_folders():
-    """Get list of available Flame export folders"""
+def get_flame_folders(export_dir=None):
+    """Get list of available Flame export folders.
+    If export_dir is provided, use it directly; otherwise fall back to _get_flame_paths()."""
+    if not export_dir:
+        export_dir, _ = _get_flame_paths()
     folders = []
-    if os.path.exists(FLAME_EXPORT_DIR):
-        for item in os.listdir(FLAME_EXPORT_DIR):
+    if os.path.exists(export_dir):
+        for item in os.listdir(export_dir):
             if item.startswith('.'):
                 continue
-            item_path = os.path.join(FLAME_EXPORT_DIR, item)
+            item_path = os.path.join(export_dir, item)
             if os.path.isdir(item_path):
                 images = [f for f in os.listdir(item_path)
                          if f.lower().endswith(('.png', '.jpg', '.jpeg', '.exr', '.tif', '.tiff'))]
                 if images:
                     folders.append(item)
-    
+
     folders.sort(reverse=True)
     return folders if folders else [""]
 
@@ -70,13 +124,19 @@ class LoadFromFlame:
     @classmethod
     def INPUT_TYPES(cls):
         folders = get_flame_folders()
+        folder_hint = folders[0] if folders else ""
         return {
             "required": {
                 "auto_load_latest": ("BOOLEAN", {"default": True}),
-                "folder": (folders, {"default": folders[0] if folders else ""}),
+                "folder": ("STRING", {"default": folder_hint, "multiline": False,
+                                      "tooltip": "Folder name inside export_dir. Injected automatically by Flame."}),
                 "start_frame": ("INT", {"default": 0, "min": 0, "max": 10000}),
                 "max_frames": ("INT", {"default": -1, "min": -1, "max": 10000}),
                 "selection_index": (SELECTION_INDEX_OPTIONS, {"default": "Last"}),
+            },
+            "optional": {
+                "export_dir": ("STRING", {"default": "", "multiline": False,
+                                          "tooltip": "Override export dir (injected by Flame). Leave empty to use config."}),
             },
         }
     
@@ -92,22 +152,26 @@ class LoadFromFlame:
         return str(time.time())
     
     @classmethod
-    def VALIDATE_INPUTS(cls, auto_load_latest, folder, start_frame, max_frames, selection_index):
+    def VALIDATE_INPUTS(cls, auto_load_latest, folder, start_frame, max_frames, selection_index, export_dir=""):
         """Custom validation - accept any folder name even if not in current list"""
         if not auto_load_latest and folder:
-            folder_path = os.path.join(FLAME_EXPORT_DIR, folder)
+            resolved = export_dir.strip() if export_dir and export_dir.strip() else _get_flame_paths()[0]
+            folder_path = os.path.join(resolved, folder)
             if not os.path.exists(folder_path):
                 return f"Folder not found: {folder}"
         return True
-    
-    def load_sequence(self, auto_load_latest, folder, start_frame=0, max_frames=-1, selection_index="Last"):
+
+    def load_sequence(self, auto_load_latest, folder, start_frame=0, max_frames=-1, selection_index="Last", export_dir=""):
         """Load image sequence from selected folder"""
 
-        # Si auto_load_latest, prendre le dossier selon selection_index
+        # Resolve export dir once — injected value takes priority over config
+        resolved_export_dir = export_dir.strip() if export_dir and export_dir.strip() else _get_flame_paths()[0]
+
+        # Si auto_load_latest, lister les dossiers depuis le bon chemin
         if auto_load_latest:
-            folders = get_flame_folders()
+            folders = get_flame_folders(resolved_export_dir)
             if not folders or folders[0] == "":
-                print(f"[Flame Load] No folders found")
+                print(f"[Flame Load] No folders found in {resolved_export_dir}")
                 return self._return_empty("No folders")
 
             idx = parse_selection_index(selection_index)
@@ -118,13 +182,13 @@ class LoadFromFlame:
 
             folder = folders[idx]
             print(f"[Flame Load] Auto-loading {selection_index} (idx={idx}): {folder}")
-        
+
         if not folder:
             print(f"[Flame Load] No folder selected")
             return self._return_empty("No folder")
-        
-        export_path = os.path.join(FLAME_EXPORT_DIR, folder)
-        
+
+        export_path = os.path.join(resolved_export_dir, folder)
+
         if not os.path.exists(export_path):
             print(f"[Flame Load] ERROR: Folder not found: {export_path}")
             return self._return_empty(folder)
@@ -143,8 +207,6 @@ class LoadFromFlame:
         
         # Try OpenCV (most common in ComfyUI environments)
         try:
-            import os as _os
-            _os.environ["OPENCV_IO_ENABLE_OPENEXR"] = "1"
             import cv2
             img = cv2.imread(filepath, cv2.IMREAD_ANYCOLOR | cv2.IMREAD_ANYDEPTH)
             if img is not None:
@@ -297,28 +359,38 @@ class LoadFromFlame:
         
         print(f"[Flame Load] Loaded {len(images)} frames successfully")
         
-        # Preview
+        # Preview — first frame only, stable filename so the browser always finds it
         results = []
-        for tensor_img in images_tensor:
-            i = 255. * tensor_img.cpu().numpy()
-            img = Image.fromarray(np.clip(i, 0, 255).astype(np.uint8))
-            
+        try:
+            import re
+            safe_name = re.sub(r'[^a-zA-Z0-9_-]', '_', source_name)[:64]
+            preview_filename = f"flame_preview_{safe_name}.png"
             output_dir = folder_paths.get_temp_directory()
-            
-            import hashlib
-            import time
-            hash_str = hashlib.sha256(f"{source_name}{time.time()}".encode()).hexdigest()[:16]
-            preview_filename = f"flame_preview_{hash_str}.png"
+            os.makedirs(output_dir, exist_ok=True)
             preview_path = os.path.join(output_dir, preview_filename)
-            
-            img.save(preview_path, compress_level=4)
-            
-            results.append({
-                "filename": preview_filename,
-                "subfolder": "",
-                "type": "temp"
-            })
-        
+
+            first = images_tensor[0].cpu().numpy()  # (H, W, C) float32
+
+            # Ensure exactly 3 channels
+            if first.ndim == 2:
+                first = np.stack([first] * 3, axis=-1)
+            elif first.shape[2] == 1:
+                first = np.concatenate([first] * 3, axis=-1)
+            elif first.shape[2] > 3:
+                first = first[:, :, :3]
+
+            # Normalise to [0-255]: handle both SDR (max≤1) and HDR (max>1)
+            max_val = first.max()
+            if max_val > 1.0:
+                first = first / max_val
+            i = (np.clip(first, 0.0, 1.0) * 255.0).astype(np.uint8)
+            Image.fromarray(i, 'RGB').save(preview_path)
+            print(f"[Flame Load] Preview saved: {preview_path}")
+
+            results.append({"filename": preview_filename, "subfolder": "", "type": "temp"})
+        except Exception as e:
+            print(f"[Flame Load] Preview generation failed (non-critical): {e}")
+
         return {"ui": {"images": results}, "result": (images_tensor, masks_tensor, len(images), source_name)}
 
 
@@ -348,6 +420,8 @@ class SendToFlame:
             "optional": {
                 "workflow_name": ("STRING", {"default": ""}),
                 "clip_name": ("STRING", {"default": ""}),
+                "return_dir": ("STRING", {"default": "",
+                                          "tooltip": "Override return dir (injected by Flame). Leave empty to use config."}),
                 "pipeline_result_path": ("STRING", {"default": ""}),
                 "exr_compression": (["zip", "zips", "none", "rle", "pxr24", "dwaa"], {"default": "zip"}),
                 "jpg_quality": ("INT", {"default": 100, "min": 1, "max": 100}),
@@ -453,43 +527,30 @@ class SendToFlame:
     def _save_png(self, img_np, filepath, bit_depth):
         """Save PNG 8-bit or 16-bit"""
         if bit_depth == "16":
-            # 16-bit PNG via numpy + Pillow
             data = np.clip(img_np * 65535, 0, 65535).astype(np.uint16)
-            if data.shape[2] == 1:
-                img = Image.fromarray(data[:, :, 0], mode='I;16')
-            elif data.shape[2] == 3:
-                # Pillow 16-bit RGB
-                img = Image.fromarray(data, mode='I;16')
-                # Pillow doesn't natively support 16-bit RGB well, use raw save
+            if data.ndim == 3 and data.shape[2] == 1:
+                # Grayscale 16-bit — Pillow handles this
+                Image.fromarray(data[:, :, 0], mode='I;16').save(filepath)
+            elif data.ndim == 3 and data.shape[2] == 3:
+                # RGB 16-bit — cv2 is required; Pillow cannot handle uint16 RGB
                 try:
-                    import struct
-                    h, w, c = data.shape
-                    with open(filepath, 'wb') as f:
-                        # Use cv2 if available for proper 16-bit PNG
-                        try:
-                            import cv2
-                            bgr = data[:, :, ::-1]  # RGB to BGR
-                            cv2.imwrite(filepath, bgr)
-                            return
-                        except ImportError:
-                            pass
-                    # Fallback: save as 8-bit if 16-bit RGB not supported
-                    data8 = np.clip(img_np * 255, 0, 255).astype(np.uint8)
-                    img = Image.fromarray(data8)
-                    img.save(filepath, compress_level=4)
-                    print("[Flame Return] Warning: 16-bit RGB PNG needs cv2, saved as 8-bit")
+                    import cv2
+                    bgr = np.ascontiguousarray(data[:, :, ::-1])  # RGB→BGR
+                    cv2.imwrite(filepath, bgr)
                     return
-                except:
+                except ImportError:
                     pass
+                # cv2 not available — fall back to 8-bit
+                data8 = np.clip(img_np * 255, 0, 255).astype(np.uint8)
+                Image.fromarray(data8).save(filepath)
+                print("[Flame Return] Warning: 16-bit RGB PNG needs cv2, saved as 8-bit")
             else:
                 data8 = np.clip(img_np * 255, 0, 255).astype(np.uint8)
-                img = Image.fromarray(data8)
-            img.save(filepath, compress_level=4)
+                Image.fromarray(data8).save(filepath)
         else:
             # 8-bit standard
             data = np.clip(img_np * 255, 0, 255).astype(np.uint8)
-            img = Image.fromarray(data)
-            img.save(filepath, compress_level=4)
+            Image.fromarray(data).save(filepath)
     
     def _save_tiff(self, img_np, filepath, bit_depth):
         """Save TIFF via Pillow or tifffile"""
@@ -522,7 +583,7 @@ class SendToFlame:
     
     def send_to_flame(self, images, filename_prefix="flame_output", file_type="exr",
                        bit_depth="16", workflow_name="", clip_name="",
-                       pipeline_result_path="", exr_compression="zip",
+                       return_dir="", pipeline_result_path="", exr_compression="zip",
                        jpg_quality=100, colorspace="linear", frame_padding=4):
         """Save images and notify Flame"""
         
@@ -542,8 +603,9 @@ class SendToFlame:
         
         base_name = clip_name if clip_name else (workflow_name if workflow_name else filename_prefix)
         folder_name = f"{base_name}_{timestamp[-4:]}"
-        
-        output_folder = os.path.join(FLAME_RETURN_DIR, folder_name)
+
+        resolved_return_dir = return_dir.strip() if return_dir and return_dir.strip() else _get_flame_paths()[1]
+        output_folder = os.path.join(resolved_return_dir, folder_name)
         os.makedirs(output_folder, exist_ok=True)
         
         saved_files = []
@@ -605,7 +667,8 @@ class SendToFlame:
         }
         
         # Save notification to local output dir
-        with open(FLAME_NOTIFICATION_FILE, 'w') as f:
+        notification_file = os.path.join(resolved_return_dir, 'notification.json')
+        with open(notification_file, 'w') as f:
             json.dump(notification, f, indent=2)
         
         print(f"[Flame Return] Notification created (local)")
@@ -662,7 +725,8 @@ async def get_folder_images(request):
     if not folder or ".." in folder:
         return web.json_response({"error": "Invalid folder"}, status=400)
 
-    folder_path = os.path.join(FLAME_EXPORT_DIR, folder)
+    export_dir, _ = _get_flame_paths()
+    folder_path = os.path.join(export_dir, folder)
     if not os.path.isdir(folder_path):
         return web.json_response({"error": "Folder not found"}, status=404)
 
@@ -688,3 +752,5 @@ async def get_folder_images(request):
         "preview_frames": len(filenames),
         "images": filenames
     })
+
+

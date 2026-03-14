@@ -199,7 +199,7 @@ class LoadFromFlame:
         """Return empty tensors"""
         empty_img = torch.zeros((1, 64, 64, 3))
         empty_mask = torch.zeros((1, 64, 64))
-        return {"ui": {"images": []}, "result": (empty_img, empty_mask, 0, name)}
+        return {"ui": {"images": [], "frame_count": [0]}, "result": (empty_img, empty_mask, 0, name)}
     
     def _load_exr(self, filepath):
         """Load EXR file and return float32 RGB numpy array [0,1].
@@ -391,7 +391,7 @@ class LoadFromFlame:
         except Exception as e:
             print(f"[Flame Load] Preview generation failed (non-critical): {e}")
 
-        return {"ui": {"images": results}, "result": (images_tensor, masks_tensor, len(images), source_name)}
+        return {"ui": {"images": results, "frame_count": [len(images)]}, "result": (images_tensor, masks_tensor, len(images), source_name)}
 
 
 class SendToFlame:

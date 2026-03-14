@@ -175,18 +175,31 @@ def _do_import_in_idle(notification, output_dir):
 
             comfyui_lib = None
             for lib in (workspace.libraries or []):
-                if str(lib.name) == "ComfyUI":
+                if _get_flame_attr_str(lib.name) == "ComfyUI":
                     comfyui_lib = lib
+                    log("[Watcher] Library 'ComfyUI' found")
                     break
 
             if not comfyui_lib:
-                comfyui_lib = workspace.create_library("ComfyUI")
-                log("[Watcher] Library 'ComfyUI' created")
+                new_lib = workspace.create_library("ComfyUI")
+                actual_name = _get_flame_attr_str(new_lib.name)
+                if actual_name == "ComfyUI":
+                    comfyui_lib = new_lib
+                    log("[Watcher] Library 'ComfyUI' created")
+                else:
+                    # Flame renamed the existing one (e.g. "ComfyUI 1") — find the original
+                    log(f"[Watcher] Flame renamed existing lib to '{actual_name}' — finding 'ComfyUI'")
+                    for lib in (workspace.libraries or []):
+                        if _get_flame_attr_str(lib.name) == "ComfyUI":
+                            comfyui_lib = lib
+                            break
+                    if not comfyui_lib:
+                        comfyui_lib = new_lib  # fallback
 
             today = datetime.now().strftime("%Y-%m-%d")
             date_folder = None
             for folder in comfyui_lib.folders:
-                if str(folder.name) == today:
+                if _get_flame_attr_str(folder.name) == today:
                     date_folder = folder
                     break
 

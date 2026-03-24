@@ -3,8 +3,7 @@
 # ComfyUI <-> Flame Integration — Deploy Script
 # Installation locale : Flame + ComfyUI sur la même machine
 #
-# macOS  : ComfyUI dans ~/Documents/ComfyUI
-# Linux  : ComfyUI dans ~/ComfyUI
+# ComfyUI dans ~/ComfyUI
 #
 # Pour une installation distante (SSHFS, réseau), copier
 # les fichiers manuellement selon la documentation.
@@ -22,11 +21,7 @@ NC='\033[0m'
 FLAME_PYTHON_DIR="/opt/Autodesk/shared/python"
 
 OS=$(uname -s)
-if [ "$OS" = "Darwin" ]; then
-    COMFYUI_DIR="$HOME/Documents/ComfyUI"
-else
-    COMFYUI_DIR="$HOME/ComfyUI"
-fi
+COMFYUI_DIR="$HOME/ComfyUI"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 

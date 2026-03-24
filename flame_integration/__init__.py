@@ -358,40 +358,7 @@ class LoadFromFlame:
         masks_tensor = torch.from_numpy(np.stack(masks))
         
         print(f"[Flame Load] Loaded {len(images)} frames successfully")
-        
-        # Preview — first frame only, stable filename so the browser always finds it
-        results = []
-        try:
-            import re
-            safe_name = re.sub(r'[^a-zA-Z0-9_-]', '_', source_name)[:64]
-            preview_filename = f"flame_preview_{safe_name}.png"
-            output_dir = folder_paths.get_temp_directory()
-            os.makedirs(output_dir, exist_ok=True)
-            preview_path = os.path.join(output_dir, preview_filename)
-
-            first = images_tensor[0].cpu().numpy()  # (H, W, C) float32
-
-            # Ensure exactly 3 channels
-            if first.ndim == 2:
-                first = np.stack([first] * 3, axis=-1)
-            elif first.shape[2] == 1:
-                first = np.concatenate([first] * 3, axis=-1)
-            elif first.shape[2] > 3:
-                first = first[:, :, :3]
-
-            # Normalise to [0-255]: handle both SDR (max≤1) and HDR (max>1)
-            max_val = first.max()
-            if max_val > 1.0:
-                first = first / max_val
-            i = (np.clip(first, 0.0, 1.0) * 255.0).astype(np.uint8)
-            Image.fromarray(i, 'RGB').save(preview_path)
-            print(f"[Flame Load] Preview saved: {preview_path}")
-
-            results.append({"filename": preview_filename, "subfolder": "", "type": "temp"})
-        except Exception as e:
-            print(f"[Flame Load] Preview generation failed (non-critical): {e}")
-
-        return {"ui": {"images": results, "frame_count": [len(images)]}, "result": (images_tensor, masks_tensor, len(images), source_name)}
+        return {"ui": {"frame_count": [len(images)]}, "result": (images_tensor, masks_tensor, len(images), source_name)}
 
 
 class SendToFlame:
@@ -747,10 +714,75 @@ async def get_folder_images(request):
     filenames = [os.path.basename(f) for f in image_files]
 
     return web.json_response({
-        "subfolder": f"Flame_outputs/{folder}",
         "total_frames": total_frames,
         "preview_frames": len(filenames),
         "images": filenames
     })
+
+
+@server.PromptServer.instance.routes.get("/flame/folders")
+async def get_folders_list(request):
+    export_dir, _ = _get_flame_paths()
+    folders = get_flame_folders(export_dir)
+    folders = [f for f in folders if f]
+    return web.json_response({"folders": folders})
+
+
+@server.PromptServer.instance.routes.get("/flame/preview_thumb")
+async def get_preview_thumb(request):
+    import io as _io
+    folder = request.rel_url.query.get("folder", "")
+    index = int(request.rel_url.query.get("index", "0"))
+
+    if not folder or ".." in folder:
+        return web.Response(status=400)
+
+    export_dir, _ = _get_flame_paths()
+    folder_path = os.path.join(export_dir, folder)
+    if not os.path.isdir(folder_path):
+        return web.Response(status=404)
+
+    image_files = []
+    for ext in ['.png', '.jpg', '.jpeg', '.exr', '.tif', '.tiff']:
+        image_files.extend(glob.glob(os.path.join(folder_path, f"*{ext}")))
+    image_files.sort()
+
+    if not image_files:
+        return web.Response(status=404)
+
+    index = min(index, len(image_files) - 1)
+    filepath = image_files[index]
+    ext = os.path.splitext(filepath)[1].lower()
+
+    try:
+        if ext == '.exr':
+            node = LoadFromFlame()
+            img_array = node._load_exr(filepath)
+            if img_array is None:
+                return web.Response(status=500)
+            if img_array.ndim == 2:
+                img_array = np.stack([img_array] * 3, axis=-1)
+            elif img_array.shape[2] == 1:
+                img_array = np.concatenate([img_array] * 3, axis=-1)
+            elif img_array.shape[2] > 3:
+                img_array = img_array[:, :, :3]
+            max_val = img_array.max()
+            if max_val > 1.0:
+                img_array = img_array / max_val
+            data = (np.clip(img_array, 0, 1) * 255).astype(np.uint8)
+            buf = _io.BytesIO()
+            Image.fromarray(data, 'RGB').save(buf, format='JPEG', quality=85)
+            return web.Response(body=buf.getvalue(), content_type='image/jpeg')
+        elif ext in ('.jpg', '.jpeg'):
+            with open(filepath, 'rb') as f:
+                return web.Response(body=f.read(), content_type='image/jpeg')
+        else:
+            img = Image.open(filepath).convert('RGB')
+            buf = _io.BytesIO()
+            img.save(buf, format='JPEG', quality=85)
+            return web.Response(body=buf.getvalue(), content_type='image/jpeg')
+    except Exception as e:
+        print(f"[Flame] preview_thumb error: {e}")
+        return web.Response(status=500)
 
 

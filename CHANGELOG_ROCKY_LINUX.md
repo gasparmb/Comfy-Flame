@@ -1,6 +1,74 @@
-# Changelog: Rocky Linux / Linux and UI Improvements
+# Changelog
 
-This document describes all changes made on the branch `rocky-linux-improvements` for running Comfy-Flame on Linux (e.g. Rocky Linux), plus interface, path, export format, and pipeline improvements. It is intended for Gaspar to review, test, and decide what to integrate.
+---
+
+## V2.2 — NAS / remote paths + bug fixes (2026-03-04)
+
+### New features
+
+**NAS / remote path support**
+- Two new config keys: `comfy_input_dir_remote` and `comfy_output_dir_remote`
+- Allow defining paths **as seen from the Linux machine** when Flame (Mac) and ComfyUI (Linux) access the same NAS under different mount points
+- Automatically injected into `LoadFromFlame` (via `export_dir`) and `SendToFlame` (via `return_dir`) when launching a workflow
+- Priority: `comfy_input_dir_remote` takes precedence over `comfy_input_dir` for all injection
+
+**Linux-side config file (`~/.comfy_flame_paths.json`)**
+- New optional config file on the ComfyUI (Linux) machine
+- Highest priority in the `LoadFromFlame` path resolution chain
+- Format: `{ "export_dir": "...", "return_dir": "..." }`
+
+**Path injection in Normal mode (interface/manual)**
+- `load_workflow_in_comfyui_interface()` now injects the export path AND folder name into `FlameLoad` nodes in Normal mode (previously only in API mode)
+- `widgets_values` padded to 6 elements as needed: `wv[0]` = auto_load_latest, `wv[1]` = folder, `wv[5]` = export_dir
+
+**`folder` widget: COMBO → STRING**
+- The `folder` input of `LoadFromFlame` is now a free text field (STRING) instead of a dropdown (COMBO)
+- Reason: ComfyUI ignores injected values in a COMBO if the value is not already in the list
+
+**Settings: live reload without restarting Flame**
+- Injection functions now call `load_config()` (fresh disk read) instead of the stale module-level `CONFIG` global
+- Settings changes take effect immediately after saving, no Flame restart required
+
+**Settings UI — new fields**
+- "ComfyUI Input (remote)" and "ComfyUI Output (remote)" fields in the Paths tab
+- Explanatory hint label for NAS setup
+
+### Bug fixes
+
+**`LoadFromFlame` preview — EXR files**
+- `OPENCV_IO_ENABLE_OPENEXR = "1"` moved to the very top of `__init__.py`, before any import
+- Root cause: cv2 was already loaded by ComfyUI before the env var was set → EXR reads returned `None` → empty preview
+
+**`LoadFromFlame` preview — general robustness**
+- Explicit 3-channel normalization (handles grayscale, single-channel, 4+ channels)
+- `Image.fromarray(i, 'RGB')` with explicit mode
+- `os.makedirs(output_dir, exist_ok=True)` to guarantee the temp directory exists
+- Removed `compress_level` parameter (Pillow compatibility)
+- Confirmation log: `[Flame Load] Preview saved: ...`
+
+**`SendToFlame` — EXR / PNG 16-bit crash**
+- Removed `Image.fromarray(data, mode='I;16')` for RGB uint16 arrays (Pillow does not support this → `Cannot handle this data type: (1, 1, 3), <u2`)
+- Fix: goes directly to `cv2.imwrite()` for 16-bit RGB PNG; clean fallback to 8-bit if cv2 is unavailable
+
+**Profile save**
+- `save_profile_dialog()` was building an incomplete config dict
+- Missing fields added: `comfy_input_dir_remote`, `comfy_output_dir_remote`, `pipeline_export_path`, `pipeline_result_path`, `import_destination`
+- `load_config_to_ui()` completed: now also updates `pipeline_export` and `pipeline_result` fields when switching profiles
+
+### Cleanup / audit
+
+- `import datetime` moved to module level (removed lazy import inside `log()`)
+- `from pathlib import Path` removed from `comfy_integration.py` (unused)
+- `import struct` removed from `flame_integration/__init__.py` (unused)
+- `__version__` updated: `"2.1"` → `"2.2"`
+- `get_preset_path_for_format()`: uses `load_config()` instead of the stale `CONFIG` global
+- `inject_image_path_in_workflow()`: `load_config()` called once before the node loop (not once per node)
+
+---
+
+## V2.1 — Rocky Linux / Linux and UI Improvements
+
+This section describes all changes made on the branch `rocky-linux-improvements` for running Comfy-Flame on Linux (e.g. Rocky Linux), plus interface, path, export format, and pipeline improvements.
 
 **Summary:** Linux is detected via `platform.system() == 'Linux'` and gets OS-specific defaults (ComfyUI base path, port 8188). The config file was moved to `~/.flame_comfy_config.json`. Export presets were expanded to multiple formats (PNG 8/16-bit, EXR 16/32-bit, JPEG) in a new `export_presets/` folder. The UI theme was switched from "Logik Portal" to a PyFlame-standard palette (Flame 2025/2026), and user-facing strings were translated from French to English. A Flame token system was added for pipeline export/result paths (with an "Add Token" button in settings). The watcher now uses `flame.schedule_idle_event()` for safe imports into the Batch Schematic reel "ComfyUI Results", with optional pipeline notification path and stale-notification cleanup. The ComfyUI custom nodes were enhanced: LoadFromFlame supports TIFF and EXR (with multiple backends), plus `IS_CHANGED`/`VALIDATE_INPUTS`; SendToFlame gained file type, bit depth, pipeline copy, EXR compression, and related options.
 

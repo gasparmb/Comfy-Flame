@@ -2,7 +2,7 @@
 
 """
 ComfyUI Integration for Flame
-Version: 2.2 - Remote/NAS path injection, dual-format support
+Version: 2.0 - Workflow Integration
 Author: Gaspar Matheron
 Creation Date: 07.02.2025
 
@@ -29,10 +29,10 @@ import os
 import re
 import time
 import json
-import datetime
 import platform
 import urllib.request
 import urllib.error
+from pathlib import Path
 from PySide6 import QtWidgets, QtCore, QtGui
 
 # Import watcher module
@@ -60,8 +60,6 @@ DEFAULT_CONFIG = {
     "comfy_port": 8188 if _IS_LINUX else 8000,
     "comfy_input_dir": os.path.join(_COMFY_BASE, "input", "Flame_outputs"),
     "comfy_output_dir": os.path.join(_COMFY_BASE, "output", "flame_returns"),
-    "comfy_input_dir_remote": "",   # Path as seen by ComfyUI (if different machine). Empty = same as above.
-    "comfy_output_dir_remote": "",  # Path as seen by ComfyUI (if different machine). Empty = same as above.
     "preset_path": "/opt/Autodesk/shared/python/comfy_integration/export_presets/EXPORT_PNG_COMFYUI.xml",
     "export_format": "PNG 8-bit",
     "presets_dir": "/opt/Autodesk/shared/python/comfy_integration/export_presets",
@@ -92,14 +90,13 @@ EXPORT_PRESETS = {
 }
 
 def get_preset_path_for_format(export_format):
-    """Resolve export format name to full preset path — always reads fresh config"""
-    _cfg = load_config()
-    presets_dir = _cfg.get('presets_dir', DEFAULT_CONFIG['presets_dir'])
+    """Resolve export format name to full preset path"""
+    presets_dir = CONFIG.get('presets_dir', DEFAULT_CONFIG['presets_dir'])
     preset_file = EXPORT_PRESETS.get(export_format, '')
     if preset_file:
         return os.path.join(presets_dir, preset_file)
     # Fallback: might be a custom preset path
-    return _cfg.get('preset_path', DEFAULT_CONFIG['preset_path'])
+    return CONFIG.get('preset_path', DEFAULT_CONFIG['preset_path'])
 
 # Load config
 def load_config():
@@ -211,19 +208,13 @@ WORKFLOWS_DIR = CONFIG['workflows_dir']
 FLAME_NOTIFICATION_FILE = os.path.join(COMFY_OUTPUT_DIR, 'notification.json')
 
 FILE_WAIT_TIMEOUT = 60
-__version__ = "2.2"
+__version__ = "2.1"
 # ============================================
 
 
 def log(msg):
-    """Print with prefix and write to log file"""
-    line = f"[ComfyUI] {msg}"
-    print(line)
-    try:
-        with open("/tmp/comfy_flame.log", "a") as _lf:
-            _lf.write(f"{datetime.datetime.now().strftime('%H:%M:%S')} {line}\n")
-    except Exception:
-        pass
+    """Print with prefix"""
+    print(f"[ComfyUI] {msg}")
 
 
 def sanitize_filename(name):
@@ -811,28 +802,7 @@ class ComfyUISettingsDialog(QtWidgets.QDialog):
         output_layout.addWidget(self.output_dir)
         output_layout.addWidget(output_btn)
         paths_form.addRow("ComfyUI Output:", output_layout)
-
-        # Remote paths (for setups where ComfyUI is on a different machine / different mount point)
-        remote_hint = QtWidgets.QLabel(
-            "If ComfyUI is on a different machine (NAS, Linux server…), set the paths\n"
-            "as seen from ComfyUI. Leave empty if Flame and ComfyUI share the same paths."
-        )
-        remote_hint.setWordWrap(True)
-        remote_hint.setStyleSheet(f"color: {FLAME_TEXT_DIM}; font-size: 11px; padding: 8px 0 4px 0;")
-        paths_form.addRow("", remote_hint)
-
-        remote_input_layout = QtWidgets.QHBoxLayout()
-        self.input_dir_remote = QtWidgets.QLineEdit(self.config.get('comfy_input_dir_remote', ''))
-        self.input_dir_remote.setPlaceholderText("e.g. /mnt/nas/projetA/ComfyIN  (leave empty if same machine)")
-        remote_input_layout.addWidget(self.input_dir_remote)
-        paths_form.addRow("ComfyUI Input (remote):", remote_input_layout)
-
-        remote_output_layout = QtWidgets.QHBoxLayout()
-        self.output_dir_remote = QtWidgets.QLineEdit(self.config.get('comfy_output_dir_remote', ''))
-        self.output_dir_remote.setPlaceholderText("e.g. /mnt/nas/projetA/ComfyOUT  (leave empty if same machine)")
-        remote_output_layout.addWidget(self.output_dir_remote)
-        paths_form.addRow("ComfyUI Output (remote):", remote_output_layout)
-
+        
         workflows_layout = QtWidgets.QHBoxLayout()
         self.workflows_dir = QtWidgets.QLineEdit(self.config['workflows_dir'])
         workflows_btn = QtWidgets.QPushButton("Browse")
@@ -1152,8 +1122,6 @@ class ComfyUISettingsDialog(QtWidgets.QDialog):
         self.port_input.setValue(self.config['comfy_port'])
         self.input_dir.setText(self.config['comfy_input_dir'])
         self.output_dir.setText(self.config['comfy_output_dir'])
-        self.input_dir_remote.setText(self.config.get('comfy_input_dir_remote', ''))
-        self.output_dir_remote.setText(self.config.get('comfy_output_dir_remote', ''))
         self.workflows_dir.setText(self.config['workflows_dir'])
         
         # Export format
@@ -1179,9 +1147,7 @@ class ComfyUISettingsDialog(QtWidgets.QDialog):
         
         self.remote_ssh_host.setText(self.config.get('remote_ssh_host', ''))
         self.remote_path.setText(self.config.get('remote_path', ''))
-        self.pipeline_export.setText(self.config.get('pipeline_export_path', ''))
-        self.pipeline_result.setText(self.config.get('pipeline_result_path', ''))
-
+    
     def on_connection_mode_changed(self):
         """Affiche/masque les champs selon le mode de connexion"""
         mode = self.connection_mode.currentData()
@@ -1210,28 +1176,23 @@ class ComfyUISettingsDialog(QtWidgets.QDialog):
         )
         
         if ok and profile_name:
-            # Save current UI config — include ALL fields so remote paths are preserved
+            # Save current UI config
             config = {
                 'comfy_url': self.url_input.text(),
                 'comfy_port': self.port_input.value(),
                 'comfy_input_dir': self.input_dir.text(),
                 'comfy_output_dir': self.output_dir.text(),
-                'comfy_input_dir_remote': self.input_dir_remote.text().strip(),
-                'comfy_output_dir_remote': self.output_dir_remote.text().strip(),
                 'workflows_dir': self.workflows_dir.text(),
                 'export_format': self.export_format.currentText(),
                 'preset_path': self.preset_path.text() if self.export_format.currentText() == "Custom preset..." else get_preset_path_for_format(self.export_format.currentText()),
                 'presets_dir': self.config.get('presets_dir', DEFAULT_CONFIG['presets_dir']),
                 'timeout': self.timeout_spin.value(),
                 'auto_import': self.auto_import_check.isChecked(),
-                'import_destination': 'batch' if self.import_dest_combo.currentIndex() == 0 else 'library',
                 'open_browser_manual': self.open_browser_check.isChecked(),
                 'show_notifications': self.notifications_check.isChecked(),
                 'connection_mode': self.connection_mode.currentData(),
                 'remote_ssh_host': self.remote_ssh_host.text(),
                 'remote_path': self.remote_path.text(),
-                'pipeline_export_path': self.pipeline_export.text().strip(),
-                'pipeline_result_path': self.pipeline_result.text().strip(),
                 'favorite_workflows': self.config.get('favorite_workflows', []),
             }
             
@@ -1323,9 +1284,7 @@ class ComfyUISettingsDialog(QtWidgets.QDialog):
         self.config['remote_path'] = self.remote_path.text()
         self.config['pipeline_export_path'] = self.pipeline_export.text().strip()
         self.config['pipeline_result_path'] = self.pipeline_result.text().strip()
-        self.config['comfy_input_dir_remote'] = self.input_dir_remote.text().strip()
-        self.config['comfy_output_dir_remote'] = self.output_dir_remote.text().strip()
-
+        
         if save_config(self.config):
             msg = QtWidgets.QMessageBox(self)
             msg.setWindowTitle("Settings Saved")
@@ -1511,7 +1470,6 @@ class WorkflowManagerDialog(QtWidgets.QDialog):
         self.search_input = QtWidgets.QLineEdit()
         self.search_input.textChanged.connect(self.filter_table)
         search_layout.addWidget(search_label)
-        search_layout.addSpacing(8)
         search_layout.addWidget(self.search_input)
         main_layout.addLayout(search_layout)
         
@@ -1756,28 +1714,13 @@ def convert_normal_to_api_format(workflow):
         
         # Copy widget inputs from node
         if "widgets_values" in node and node["widgets_values"]:
-            wv = node["widgets_values"]
-
-            if node["type"] == "LoadImage" and len(wv) > 0:
-                api_workflow[node_id]["inputs"]["image"] = wv[0]
-
-            elif node["type"] == "FlameLoad":
-                # widgets order: auto_load_latest, folder, start_frame, max_frames, selection_index, export_dir
-                keys = ["auto_load_latest", "folder", "start_frame", "max_frames", "selection_index", "export_dir"]
-                for i, key in enumerate(keys):
-                    if i < len(wv):
-                        api_workflow[node_id]["inputs"][key] = wv[i]
-
-            elif node["type"] in ("FlameSend", "SendToFlame"):
-                # widgets order: filename_prefix, file_type, bit_depth, workflow_name, clip_name,
-                #                return_dir, pipeline_result_path, exr_compression, jpg_quality,
-                #                colorspace, frame_padding
-                keys = ["filename_prefix", "file_type", "bit_depth", "workflow_name", "clip_name",
-                        "return_dir", "pipeline_result_path", "exr_compression", "jpg_quality",
-                        "colorspace", "frame_padding"]
-                for i, key in enumerate(keys):
-                    if i < len(wv):
-                        api_workflow[node_id]["inputs"][key] = wv[i]
+            # Widgets are the input values
+            # We need to map widgets to input names
+            # This is complex as it depends on node type
+            
+            # For LoadImage specifically
+            if node["type"] == "LoadImage" and len(node["widgets_values"]) > 0:
+                api_workflow[node_id]["inputs"]["image"] = node["widgets_values"][0]
     
     # Parse links to connect nodes
     if "links" in workflow:
@@ -2212,10 +2155,9 @@ def inject_multi_clip_in_workflow(workflow, clip_folders, assignments, is_api_fo
 def inject_image_path_in_workflow(workflow, image_path, is_api_format):
     """
     Inject image path into workflow.
-    Handles both LoadImage nodes (needs Flame_outputs/clip/file.png)
+    Handles both LoadImage nodes (needs Flame_outputs/clip/file.png) 
     and FlameLoad nodes (needs just the folder name).
     """
-    log(f"[DEBUG] inject_image_path_in_workflow called — is_api_format={is_api_format}, image_path={image_path}")
     # Determine folder name and file path
     if os.path.isdir(image_path):
         files = sorted([f for f in os.listdir(image_path) if f.lower().endswith(('.png', '.exr', '.tif', '.tiff', '.jpg', '.jpeg'))])
@@ -2240,41 +2182,33 @@ def inject_image_path_in_workflow(workflow, image_path, is_api_format):
     
     modified_load = False
     modified_flame = False
-
-    # Load config once for the entire injection pass
-    _cfg = load_config()
-    remote_input = _cfg.get('comfy_input_dir_remote', '').strip() or _cfg.get('comfy_input_dir', '')
-    pipeline_result = _cfg.get('pipeline_result_path', '').strip()
-    remote_output = _cfg.get('comfy_output_dir_remote', '').strip() or _cfg.get('comfy_output_dir', '')
-
+    
     if is_api_format:
         # API format
         for node_id, node_data in workflow.items():
             if isinstance(node_data, dict):
                 class_type = node_data.get('class_type', '')
-
+                
                 # Inject into LoadImage nodes
                 if class_type == 'LoadImage':
                     if 'inputs' in node_data:
                         node_data['inputs']['image'] = comfy_path
                         log(f"LoadImage node found (ID: {node_id}) - image: {comfy_path}")
                         modified_load = True
-
+                
                 # Inject into FlameLoad nodes
                 elif class_type == 'FlameLoad':
                     if 'inputs' in node_data:
                         node_data['inputs']['folder'] = folder_name
                         node_data['inputs']['auto_load_latest'] = False
-                        if remote_input:
-                            node_data['inputs']['export_dir'] = remote_input
-                        log(f"[INJECT] FlameLoad (ID:{node_id}) folder='{folder_name}' export_dir='{remote_input}'")
+                        log(f"FlameLoad node found (ID: {node_id}) - folder: {folder_name}")
                         modified_flame = True
     else:
         # Normal format
         if "nodes" in workflow:
             for node in workflow["nodes"]:
                 node_type = node.get("type", "")
-
+                
                 if node_type == "LoadImage":
                     if "widgets_values" not in node:
                         node["widgets_values"] = []
@@ -2284,7 +2218,7 @@ def inject_image_path_in_workflow(workflow, image_path, is_api_format):
                         node["widgets_values"].append(comfy_path)
                     log(f"LoadImage node found (ID: {node['id']}) - image: {comfy_path}")
                     modified_load = True
-
+                
                 elif node_type == "FlameLoad":
                     if "widgets_values" not in node:
                         node["widgets_values"] = [False, folder_name, 0, -1]
@@ -2294,26 +2228,26 @@ def inject_image_path_in_workflow(workflow, image_path, is_api_format):
                             node["widgets_values"][1] = folder_name
                     log(f"FlameLoad node found (ID: {node['id']}) - folder: {folder_name}")
                     modified_flame = True
-
+    
     if not modified_load and not modified_flame:
         log("WARNING: No LoadImage or FlameLoad node found in workflow")
-    if is_api_format and (pipeline_result or remote_output):
-        resolved_pipeline = resolve_flame_tokens(pipeline_result) if pipeline_result else ''
-        if resolved_pipeline and folder_name:
+    
+    # Inject pipeline_result_path into FlameSend nodes (for remote/network import)
+    pipeline_result = CONFIG.get('pipeline_result_path', '').strip()
+    if pipeline_result and is_api_format:
+        resolved_pipeline = resolve_flame_tokens(pipeline_result)
+        # Also resolve clip name
+        if folder_name:
             resolved_pipeline = resolved_pipeline.replace('<clip name>', folder_name)
-
+        
         for node_id, node_data in workflow.items():
             if isinstance(node_data, dict):
                 class_type = node_data.get('class_type', '')
                 if class_type in ('FlameSend', 'SendToFlame'):
                     if 'inputs' not in node_data:
                         node_data['inputs'] = {}
-                    if remote_output:
-                        node_data['inputs']['return_dir'] = remote_output
-                        log(f"Injected return_dir into FlameSend: {remote_output}")
-                    if resolved_pipeline:
-                        node_data['inputs']['pipeline_result_path'] = resolved_pipeline
-                        log(f"Injected pipeline_result_path into FlameSend: {resolved_pipeline}")
+                    node_data['inputs']['pipeline_result_path'] = resolved_pipeline
+                    log(f"Injected pipeline_result_path into FlameSend: {resolved_pipeline}")
     
     return workflow
 
@@ -2397,33 +2331,39 @@ def watch_flame_notification_and_import(workflow_name, clip_name, timeout=300):
                             workspace = flame.project.current_project.current_workspace
                             
                             comfy_library = None
-                            
-                            # Check if "ComfyUI" library already exists
-                            for library in workspace.libraries:
-                                if library.name == "ComfyUI":
+
+                            # Find or create "ComfyUI" library
+                            all_libs = list(workspace.libraries)
+                            log(f"DEBUG: {len(all_libs)} libraries found")
+                            for library in all_libs:
+                                lib_name = str(library.name).strip("'\" ")
+                                log(f"DEBUG: checking '{lib_name}' == 'ComfyUI' → {lib_name == 'ComfyUI'}")
+                                if lib_name == "ComfyUI":
                                     comfy_library = library
                                     log("Library 'ComfyUI' found")
                                     break
-                            
-                            # If it doesn't exist, create it
-                            if not comfy_library:
+
+                            log(f"DEBUG: comfy_library is None: {comfy_library is None}")
+                            if comfy_library is None:
                                 log("Creating library 'ComfyUI'...")
                                 comfy_library = workspace.create_library("ComfyUI")
                                 log("Library 'ComfyUI' created!")
-                            
-                            # Get or create a folder in the library for this workflow
-                            workflow_folder = None
-                            
+
+                            # Get or create a date-based folder (YYYY-MM-DD)
+                            from datetime import datetime
+                            date_str = datetime.now().strftime("%Y-%m-%d")
+                            date_folder = None
                             for folder in comfy_library.folders:
-                                if folder.name == workflow_name:
-                                    workflow_folder = folder
+                                folder_name = str(folder.name).strip("'\" ")
+                                if folder_name == date_str:
+                                    date_folder = folder
                                     break
-                            
-                            if not workflow_folder:
-                                log(f"Creating folder '{workflow_name}'...")
-                                workflow_folder = comfy_library.create_folder(workflow_name)
-                            
-                            log(f"Importing to: Library ComfyUI / {workflow_name}")
+                            if not date_folder:
+                                log(f"Creating folder '{date_str}'...")
+                                date_folder = comfy_library.create_folder(date_str)
+
+                            workflow_folder = date_folder
+                            log(f"Importing to: Library ComfyUI / {date_str}")
                             
                             # Import with flame.import_clips()
                             imported = flame.import_clips(import_path, workflow_folder)
@@ -3051,29 +2991,20 @@ def load_workflow_in_comfyui_interface(workflow_path, workflow_name, clip_folder
             workflow = json.load(f)
         
         # Inject specific folder into FlameLoad nodes
-        _cfg = load_config()
-        _export_dir = _cfg.get('comfy_input_dir_remote', '').strip() or _cfg.get('comfy_input_dir', '')
         if 'nodes' in workflow:
             # Normal format (interface)
             for node in workflow.get('nodes', []):
                 if node.get('type') == 'FlameLoad':
-                    # Disable auto_load_latest, force folder and export_dir
-                    if 'widgets_values' not in node:
-                        node['widgets_values'] = []
-                    wv = node['widgets_values']
-                    # Pad to at least 6 elements: [auto_load_latest, folder, start_frame, max_frames, selection_index, export_dir]
-                    defaults = [True, '', 0, -1, 'Last', '']
-                    while len(wv) < 6:
-                        wv.append(defaults[len(wv)])
-                    wv[0] = False             # Disable auto_load_latest
-                    wv[1] = clip_folder_name  # Force folder
-                    wv[5] = _export_dir       # Inject export_dir
-                    log(f"FlameLoad configured to load: {clip_folder_name} from {_export_dir}")
-
+                    # Disable auto_load_latest and force manual folder
+                    if 'widgets_values' in node:
+                        # widgets_values = [auto_load_latest, manual_folder, start_frame, max_frames]
+                        node['widgets_values'][0] = False  # Disable auto
+                        node['widgets_values'][1] = clip_folder_name  # Forcer ce dossier
+                        log(f"FlameLoad configured to load: {clip_folder_name}")
+        
         # Temp folder in ComfyUI user workflows (accessible via SSHFS or local)
         # Derive path from comfy_input_dir
-        _comfy_input = _cfg.get('comfy_input_dir', COMFY_INPUT_DIR)
-        comfy_base = _comfy_input.rsplit('/input', 1)[0] if '/input' in _comfy_input else _comfy_input
+        comfy_base = COMFY_INPUT_DIR.rsplit('/input', 1)[0] if '/input' in COMFY_INPUT_DIR else COMFY_INPUT_DIR
         comfy_workflows_dir = os.path.join(comfy_base, 'user', 'default', 'workflows')
         temp_dir = os.path.join(comfy_workflows_dir, 'flame_temp')
         
@@ -3744,7 +3675,6 @@ def export_and_load_workflow(selection, workflow_name, workflow_path, mode="auto
                 log("ERROR: Unable to convert workflow")
                 flame.messages.show_in_console("Workflow conversion error", duration=5)
                 return
-            is_api_format = True  # Workflow is now in API format after conversion
     
     # =========================================================================
     # MULTI-CLIP DETECTION
@@ -3851,27 +3781,42 @@ def export_and_load_workflow(selection, workflow_name, workflow_path, mode="auto
             if os.path.exists(existing_dir):
                 existing_files = [f for f in os.listdir(existing_dir) if f.lower().endswith(('.png', '.exr', '.tif', '.tiff', '.jpg', '.jpeg'))]
                 if existing_files:
-                    # Ask user
-                    msg = QtWidgets.QMessageBox()
-                    msg.setWindowTitle("Existing Export Found")
-                    msg.setText(
-                        f"Clip '{clip_name}' already has {len(existing_files)} "
-                        f"exported frame(s) in:\n{existing_dir}"
+                    dlg = QtWidgets.QDialog()
+                    dlg.setWindowTitle("Existing Export Found")
+                    dlg.setMinimumWidth(480)
+                    dlg.setStyleSheet(get_flame_stylesheet())
+                    layout = QtWidgets.QVBoxLayout(dlg)
+                    layout.setContentsMargins(24, 24, 24, 24)
+                    layout.setSpacing(12)
+                    lbl = QtWidgets.QLabel(
+                        f"Clip <b>{clip_name}</b> already has {len(existing_files)} "
+                        f"exported frame(s).<br><br><small>{existing_dir}</small>"
                     )
-                    msg.setInformativeText("Use existing export or re-export?")
-                    msg.setStyleSheet(get_flame_stylesheet())
-                    
-                    use_btn = msg.addButton("Use Existing", QtWidgets.QMessageBox.AcceptRole)
-                    reexport_btn = msg.addButton("Re-export", QtWidgets.QMessageBox.DestructiveRole)
-                    cancel_btn = msg.addButton("Cancel", QtWidgets.QMessageBox.RejectRole)
-                    
-                    msg.exec_()
-                    
-                    clicked = msg.clickedButton()
-                    if clicked == cancel_btn:
+                    lbl.setWordWrap(True)
+                    layout.addWidget(lbl)
+                    layout.addSpacing(8)
+                    btn_layout = QtWidgets.QHBoxLayout()
+                    btn_layout.addStretch()
+                    cancel_btn = QtWidgets.QPushButton("Cancel")
+                    cancel_btn.setMinimumSize(100, 28)
+                    cancel_btn.clicked.connect(lambda: dlg.done(0))
+                    reexport_btn = QtWidgets.QPushButton("Re-export")
+                    reexport_btn.setMinimumSize(100, 28)
+                    reexport_btn.clicked.connect(lambda: dlg.done(2))
+                    use_btn = QtWidgets.QPushButton("Use Existing")
+                    use_btn.setObjectName("primary")
+                    use_btn.setMinimumSize(120, 28)
+                    use_btn.setDefault(True)
+                    use_btn.clicked.connect(lambda: dlg.done(1))
+                    btn_layout.addWidget(cancel_btn)
+                    btn_layout.addWidget(reexport_btn)
+                    btn_layout.addWidget(use_btn)
+                    layout.addLayout(btn_layout)
+                    choice = dlg.exec_()
+                    if choice == 0:
                         log("User cancelled")
                         return
-                    elif clicked == use_btn:
+                    elif choice == 1:
                         skip_export = True
                         log(f"Using existing export: {len(existing_files)} files")
             
